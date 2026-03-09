@@ -15,6 +15,7 @@ import random
 import shutil
 import time
 
+
 # ------------------------------------------------------------------------------
 # Configuration
 # ------------------------------------------------------------------------------
@@ -25,6 +26,25 @@ CHUNK_SIZE = 1000               # records per chunk file
 RANDOM_READ_COUNT = 1000
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchmark_data")
 
+
+def safe_rmtree(path: str, retries: int = 5, delay: float = 0.2) -> None:
+    """Best-effort recursive delete with retries for transient Windows locks."""
+    if not os.path.exists(path):
+        return
+
+    last_exc = None
+    for _ in range(retries):
+        try:
+            shutil.rmtree(path)
+            return
+        except (PermissionError, OSError) as exc:
+            last_exc = exc
+            time.sleep(delay)
+
+    # Re-raise after retries so real cleanup failures are still visible.
+    if last_exc is not None:
+        raise last_exc
+
 # ------------------------------------------------------------------------------
 # Data generation
 # ------------------------------------------------------------------------------
@@ -34,7 +54,7 @@ def generate_records(seed=42):
     records = []
     for _ in range(NUM_RECORDS):
         size = rng.randint(MIN_RECORD_SIZE, MAX_RECORD_SIZE)
-        records.append(os.urandom(size))
+        records.append(rng.randbytes(size))
     return records
 
 # ------------------------------------------------------------------------------
@@ -189,6 +209,11 @@ class IndividualFiles(StorageStrategy):
         return os.path.join(self.records_dir, f"record_{idx:06d}.bin")
 
     def write(self, records):
+        # Recreate record directory for each run to avoid stale/partial data
+        # from interrupted executions.
+        if os.path.exists(self.records_dir):
+            shutil.rmtree(self.records_dir)
+        os.makedirs(self.records_dir, exist_ok=True)
         for i, rec in enumerate(records):
             with open(self._record_path(i), "wb") as f:
                 f.write(rec)
@@ -223,7 +248,7 @@ def benchmark(label: str, func, num_records: int):
 def run_benchmarks():
     # Ensure a clean state
     if os.path.exists(DATA_DIR):
-        shutil.rmtree(DATA_DIR)
+        safe_rmtree(DATA_DIR)
     os.makedirs(DATA_DIR)
 
     print("Generating 100,000 sub-records (1-2 KB each) ...")
@@ -279,7 +304,7 @@ def run_benchmarks():
     for strat in strategies:
         strat.cleanup()
     if os.path.exists(DATA_DIR):
-        shutil.rmtree(DATA_DIR)
+        safe_rmtree(DATA_DIR)
 
     return results_table
 
